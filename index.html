@@ -736,6 +736,7 @@
     </div>
 
     <button type="button" onclick="event.stopPropagation(); dismissIntroSplash();" class="splash-skip-btn">
+      
     </button>
   </div>
 
@@ -1373,17 +1374,28 @@
   </div>
 
   <!-- ==================== نافذة معاينة QR مكبّرة ==================== -->
-  <div id="previewModal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm" onclick="if(event.target===this) closePreviewModal()">
-    <div class="app-card w-full max-w-sm p-5 text-center shadow-2xl border-moi-gold/50">
-      <div class="flex items-center justify-between mb-3">
-        <h3 id="previewPointName" class="text-base font-bold text-moi-primary truncate"></h3>
-        <button type="button" onclick="closePreviewModal()" class="w-8 h-8 rounded-lg bg-slate-100 text-slate-600 flex items-center justify-center cursor-pointer">✕</button>
+  <div id="previewModal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-sm" onclick="if(event.target===this) closePreviewModal()">
+    <div class="app-card w-full max-w-xl p-4 sm:p-6 text-center shadow-2xl border-moi-gold/60 max-h-[95vh] overflow-y-auto">
+      <div class="flex items-center justify-between gap-2 mb-3">
+        <h3 id="previewPointName" class="text-sm sm:text-base font-extrabold text-moi-primary truncate"></h3>
+        <button type="button" onclick="closePreviewModal()" class="w-8 h-8 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center shrink-0 cursor-pointer">✕</button>
       </div>
-      <img id="previewQrImage" alt="معاينة رمز QR" class="w-full max-w-[280px] mx-auto rounded-xl border border-slate-200 mb-3" />
-      <div id="previewPointCoords" class="sensitive-coord text-xs font-mono text-slate-600 mb-4" dir="ltr"></div>
-      <div class="grid grid-cols-2 gap-2">
-        <button type="button" id="previewDownloadBtn" class="btn-official bg-moi-primary text-white text-xs font-bold cursor-pointer">تنزيل PNG</button>
-        <button type="button" id="previewShareBtn" class="btn-official bg-moi-gold text-moi-dark text-xs font-bold cursor-pointer">مشاركة</button>
+
+      <div class="bg-white p-3 sm:p-4 rounded-2xl border-2 border-moi-gold/50 shadow-inner mb-3 flex items-center justify-center">
+        <img id="previewQrImage" alt="معاينة رمز QR" class="w-full max-w-[440px] aspect-square object-contain mx-auto qr-crisp" />
+      </div>
+
+      <div class="flex flex-wrap items-center justify-center gap-2 mb-3">
+        <span id="previewReadabilityBadge" class="hidden text-[11px] font-bold px-3 py-1 rounded-full"></span>
+        <div id="previewPointCoords" class="sensitive-coord text-xs font-mono text-slate-600" dir="ltr"></div>
+      </div>
+
+      <!-- أداة تقسيم الـ QR الشامل لرموز كبيرة جداً مباشرة من شاشة المعاينة -->
+      <div id="previewSplitControls" class="hidden mb-3.5 p-2.5 rounded-xl bg-moi-goldSoft/65 border border-moi-gold/45 flex flex-col gap-2"></div>
+
+      <div class="grid grid-cols-2 gap-2.5">
+        <button type="button" id="previewDownloadBtn" class="btn-official bg-moi-primary hover:bg-moi-emerald text-white text-xs sm:text-sm font-bold cursor-pointer">تنزيل PNG</button>
+        <button type="button" id="previewShareBtn" class="btn-official bg-moi-gold hover:bg-moi-goldLight text-moi-dark text-xs sm:text-sm font-bold cursor-pointer">مشاركة</button>
       </div>
     </div>
   </div>
@@ -1720,6 +1732,9 @@
     let expandedGroups = new Set();
     let groupMasterModes = {};
     let groupMasterValidity = {};
+    let groupMasterSplitMode = {};
+    let groupMasterPartIndex = {};
+    const MASTER_SPLIT_CHUNK_SIZE = 8;
     let activeWorkspaceTab = 'points'; // 'points' | 'master_qr'
     let masterQrGroupingMode = 'file'; // 'file' | 'sector'
     let masterGroupsRegistry = {};
@@ -2116,9 +2131,9 @@
       const overlay = document.getElementById('introSplashOverlay');
       if (!overlay) return;
 
-      // تخطي الدخولية تلقائياً عند فتح رابط QR مباشر (#aq= أو #v2= أو #v=) لسرعة الفتح في الميدان
+      // تخطي الدخولية تلقائياً عند فتح رابط QR مباشر (#aq= أو #V3= أو #v2= أو #v=) لسرعة الفتح في الميدان
       const hash = window.location.hash || '';
-      if (hash.startsWith('#aq=') || hash.startsWith('#v2=') || hash.startsWith('#v=')) {
+      if (hash.startsWith('#aq=') || hash.startsWith('#V3=') || hash.startsWith('#v3=') || hash.startsWith('#v2=') || hash.startsWith('#v=')) {
         overlay.remove();
         return;
       }
@@ -2533,6 +2548,167 @@
       let b64 = String(b64url || '').replace(/-/g, '+').replace(/_/g, '/');
       while (b64.length % 4) b64 += '=';
       return b64ToBytes(b64);
+    }
+
+    // ==================== ضغط #V3= الفائق للـ QR (بايت واحد للعربية + فوارق الإحداثيات + Base32 Alphanumeric) ====================
+    const BASE32_ALPH = '0123456789ABCDEFGHIJKLMNOPQRSTUV';
+
+    function bytesToBase32(bytes) {
+      let bits = 0, value = 0, out = '';
+      for (let i = 0; i < bytes.length; i++) {
+        value = (value << 8) | bytes[i];
+        bits += 8;
+        while (bits >= 5) {
+          out += BASE32_ALPH[(value >>> (bits - 5)) & 31];
+          bits -= 5;
+        }
+      }
+      if (bits > 0) {
+        out += BASE32_ALPH[(value << (5 - bits)) & 31];
+      }
+      return out;
+    }
+
+    function base32ToBytes(str) {
+      const clean = String(str || '').toUpperCase().replace(/[^0-9A-V]/g, '');
+      let bits = 0, value = 0;
+      const out = [];
+      for (let i = 0; i < clean.length; i++) {
+        const idx = BASE32_ALPH.indexOf(clean[i]);
+        if (idx < 0) continue;
+        value = (value << 5) | idx;
+        bits += 5;
+        if (bits >= 8) {
+          out.push((value >>> (bits - 8)) & 255);
+          bits -= 8;
+        }
+      }
+      return new Uint8Array(out);
+    }
+
+    function writeUVarint(out, val) {
+      let v = Math.max(0, Math.floor(val));
+      while (v >= 128) {
+        out.push((v % 128) | 0x80);
+        v = Math.floor(v / 128);
+      }
+      out.push(v);
+    }
+
+    function readUVarint(bytes, st) {
+      let result = 0, mult = 1;
+      while (st.i < bytes.length) {
+        const b = bytes[st.i++];
+        result += (b & 0x7F) * mult;
+        if ((b & 0x80) === 0) return result;
+        mult *= 128;
+      }
+      return result;
+    }
+
+    function writeSVarint(out, n) {
+      const v = Math.round(n);
+      writeUVarint(out, v >= 0 ? v * 2 : (-v * 2 - 1));
+    }
+
+    function readSVarint(bytes, st) {
+      const u = readUVarint(bytes, st);
+      return (u % 2 === 0) ? (u / 2) : -((u + 1) / 2);
+    }
+
+    function packCompactString(out, str) {
+      const s = String(str || '');
+      const buf = [];
+      for (let i = 0; i < s.length; i++) {
+        const code = s.charCodeAt(i);
+        if (code >= 0x01 && code <= 0x7E) {
+          buf.push(code);
+        } else if (code >= 0x0620 && code <= 0x067F) {
+          // ضغط الأحرف والأرقام العربية في بايت واحد بدل بايتين
+          buf.push(0x80 + (code - 0x0620));
+        } else {
+          buf.push(0xFF, (code >> 8) & 0xFF, code & 0xFF);
+        }
+      }
+      writeUVarint(out, buf.length);
+      for (let i = 0; i < buf.length; i++) out.push(buf[i]);
+    }
+
+    function unpackCompactString(bytes, st) {
+      const len = readUVarint(bytes, st);
+      const end = Math.min(bytes.length, st.i + len);
+      let out = '';
+      while (st.i < end) {
+        const b = bytes[st.i++];
+        if (b < 0x80) {
+          out += String.fromCharCode(b);
+        } else if (b <= 0xDF) {
+          out += String.fromCharCode(0x0620 + (b - 0x80));
+        } else if (b === 0xFF && st.i + 1 < bytes.length) {
+          const hi = bytes[st.i++];
+          const lo = bytes[st.i++];
+          out += String.fromCharCode((hi << 8) | lo);
+        }
+      }
+      return out;
+    }
+
+    function encodeV3Payload(groupName, pts) {
+      // دقة 1e5 (~1.1 متر) للملفات التي تتجاوز 10 نقاط لتقليص المربعات أكثر، ودقة 1e6 (~11 سم) للبقية
+      const use1e5 = pts.length > 10;
+      const scale = use1e5 ? 100000 : 1000000;
+      const out = [use1e5 ? 1 : 0];
+      packCompactString(out, String(groupName || 'عمليات').slice(0, 28));
+      writeUVarint(out, pts.length);
+
+      let prevLat = 0, prevLng = 0;
+      for (let i = 0; i < pts.length; i++) {
+        const latInt = Math.round(Number(pts[i].lat) * scale);
+        const lngInt = Math.round(Number(pts[i].lng) * scale);
+        writeSVarint(out, latInt - prevLat);
+        writeSVarint(out, lngInt - prevLng);
+        prevLat = latInt;
+        prevLng = lngInt;
+        packCompactString(out, String(pts[i].name || '').slice(0, 22));
+      }
+      return bytesToBase32(new Uint8Array(out));
+    }
+
+    function decodeV3Payload(encoded) {
+      try {
+        const bytes = base32ToBytes(encoded);
+        if (!bytes || bytes.length < 3) return null;
+        const st = { i: 0 };
+        const flags = bytes[st.i++];
+        const scale = (flags & 1) ? 100000 : 1000000;
+        const fileName = unpackCompactString(bytes, st) || 'نقاط العمليات';
+        const count = readUVarint(bytes, st);
+        const points = [];
+        let prevLat = 0, prevLng = 0;
+
+        for (let idx = 0; idx < count && st.i < bytes.length; idx++) {
+          const dLat = readSVarint(bytes, st);
+          const dLng = readSVarint(bytes, st);
+          prevLat += dLat;
+          prevLng += dLng;
+          const name = unpackCompactString(bytes, st) || `نقطة ${idx + 1}`;
+          const lat = prevLat / scale;
+          const lng = prevLng / scale;
+          if (isValidLatLng(lat, lng)) {
+            points.push({
+              id: makeId(`v3_${idx}`),
+              name: name.trim(),
+              lat,
+              lng,
+              desc: '',
+              sector: fileName.trim()
+            });
+          }
+        }
+        return { fileName: fileName.trim(), points };
+      } catch {
+        return null;
+      }
     }
 
     function isPublicUrl(url) {
@@ -4832,13 +5008,36 @@
       masterEntries.forEach((entry, idx) => {
         const mode = groupMasterModes[entry.key] || 'viewer';
         const selectedInEntry = entry.points.filter(p => selectedIds.has(p.id));
-        const targetPts = selectedInEntry.length > 0 ? selectedInEntry : entry.points;
+        const allTargetPts = selectedInEntry.length > 0 ? selectedInEntry : entry.points;
+        const chunkInfo = getMasterActiveChunk(entry.key, allTargetPts, mode);
+        const targetPts = chunkInfo.chunkPts;
         const safeKeyJs = escapeAttrJs(entry.key);
 
         const modePill = (mKey, label) => {
           const active = mode === mKey;
           return `<button type="button" onclick="setGroupMasterMode('${safeKeyJs}', '${mKey}')" class="px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition ${active ? 'bg-moi-primary text-white shadow-sm' : 'bg-white hover:bg-moi-goldSoft text-slate-700 border border-slate-200'}">${label}</button>`;
         };
+
+        const canSplit = mode === 'viewer' && allTargetPts.length > MASTER_SPLIT_CHUNK_SIZE;
+        const splitControlsHtml = canSplit ? `
+          <div class="w-full p-2.5 rounded-xl bg-moi-goldSoft/65 border border-moi-gold/45 flex flex-col gap-2">
+            <div class="grid grid-cols-2 gap-1.5">
+              <button type="button" onclick="toggleGroupMasterSplit('${safeKeyJs}', false)" class="py-1.5 px-2 rounded-lg text-[11px] font-bold cursor-pointer transition ${!chunkInfo.isSplit ? 'bg-moi-primary text-white shadow-sm' : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50'}">
+                رمز واحد (${allTargetPts.length} نقطة)
+              </button>
+              <button type="button" onclick="toggleGroupMasterSplit('${safeKeyJs}', true)" class="py-1.5 px-2 rounded-lg text-[11px] font-bold cursor-pointer transition ${chunkInfo.isSplit ? 'bg-moi-primary text-white shadow-sm' : 'bg-white text-moi-primary border border-moi-gold/60 hover:bg-moi-goldSoft'}">
+                تقسيم لرموز كبيرة (${MASTER_SPLIT_CHUNK_SIZE} نقاط/رمز)
+              </button>
+            </div>
+            ${chunkInfo.isSplit ? `
+              <div class="flex items-center justify-between gap-2 bg-white rounded-lg p-1.5 border border-moi-gold/40">
+                <button type="button" onclick="stepGroupMasterPart('${safeKeyJs}', -1)" class="px-2.5 py-1 rounded-md bg-slate-100 hover:bg-slate-200 text-moi-primary text-[11px] font-extrabold cursor-pointer">السابق</button>
+                <span class="text-[11px] font-extrabold text-moi-primary">الجزء ${chunkInfo.partIdx + 1} من ${chunkInfo.totalParts} (${chunkInfo.rangeLabel})</span>
+                <button type="button" onclick="stepGroupMasterPart('${safeKeyJs}', 1)" class="px-2.5 py-1 rounded-md bg-moi-primary hover:bg-moi-emerald text-white text-[11px] font-extrabold cursor-pointer">التالي</button>
+              </div>
+            ` : ''}
+          </div>
+        ` : '';
 
         const card = document.createElement('article');
         card.dataset.masterCardKey = entry.key;
@@ -4853,7 +5052,7 @@
               <div class="min-w-0">
                 <h3 class="text-sm font-bold text-white truncate" title="${escapeHtml(entry.title)}">${escapeHtml(entry.title)}</h3>
                 <div class="text-[11px] text-moi-goldLight/90">
-                  ${selectedInEntry.length > 0 ? `المحدد: ${selectedInEntry.length} من ${entry.points.length} نقطة` : `إجمالي النقاط: ${entry.points.length} نقطة`}
+                  ${chunkInfo.isSplit ? `الجزء ${chunkInfo.partIdx + 1} من ${chunkInfo.totalParts} (${targetPts.length} من ${allTargetPts.length} نقطة)` : (selectedInEntry.length > 0 ? `المحدد: ${selectedInEntry.length} من ${entry.points.length} نقطة` : `إجمالي النقاط: ${entry.points.length} نقطة`)}
                 </div>
               </div>
             </div>
@@ -4870,21 +5069,23 @@
           </div>
 
           <!-- جسم البطاقة -->
-          <div class="p-4 sm:p-5 bg-gradient-to-b from-white to-slate-50/70 flex-1 flex flex-col items-center gap-4">
+          <div class="p-4 sm:p-5 bg-gradient-to-b from-white to-slate-50/70 flex-1 flex flex-col items-center gap-3.5">
             <div class="flex flex-col items-center">
               <button type="button" onclick="openMasterPreviewModal('${safeKeyJs}')" title="اضغط لتكبير رمز QR للمسح" class="qr-master-frame group cursor-pointer">
                 <span class="qr-corner qr-corner-tl"></span>
                 <span class="qr-corner qr-corner-tr"></span>
                 <span class="qr-corner qr-corner-bl"></span>
                 <span class="qr-corner qr-corner-br"></span>
-                <canvas id="master_qr_${idx}" width="480" height="480" class="w-48 h-48 sm:w-52 sm:h-52 block qr-crisp rounded-lg"></canvas>
+                <canvas id="master_qr_${idx}" width="640" height="640" class="w-60 h-60 sm:w-64 sm:h-64 block qr-crisp rounded-lg bg-white"></canvas>
                 <span class="mt-2 flex items-center justify-center gap-1 text-[11px] font-bold text-moi-primary/80 group-hover:text-moi-primary">
                   <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0zM10 7v6m3-3H7"/></svg>
-                  <span>اضغط للتكبير والمسح</span>
+                  <span>اضغط للتكبير بأقصى وضوح</span>
                 </span>
               </button>
               <span id="master_status_${idx}" class="mt-2.5 text-[11px] font-bold px-3 py-0.5 rounded-full bg-emerald-50 text-moi-primary border border-emerald-200">جاهز للمسح</span>
             </div>
+
+            ${splitControlsHtml}
 
             ${(mode === 'viewer' && !isHttpHosted()) ? `
               <div class="w-full p-2.5 rounded-xl bg-amber-50/70 border border-moi-gold/55 text-right space-y-1.5">
@@ -4928,17 +5129,14 @@
 
         const masterCanvas = document.getElementById(`master_qr_${idx}`);
         const masterStatus = document.getElementById(`master_status_${idx}`);
-        const masterPayload = buildMasterQrPayloadForGroup(entry.title, targetPts, mode);
+        const chunkTitle = chunkInfo.isSplit ? `${entry.title} (${chunkInfo.partIdx + 1}/${chunkInfo.totalParts})` : entry.title;
+        const masterPayload = buildMasterQrPayloadForGroup(chunkTitle, targetPts, mode);
         const masterRes = drawQrOnCanvas(masterCanvas, masterPayload);
         groupMasterValidity[entry.key] = masterRes.ok;
         if (masterStatus) {
-          if (masterRes.ok) {
-            masterStatus.textContent = `جاهز للمسح (${targetPts.length} نقطة)`;
-            masterStatus.className = 'mt-2.5 text-[11px] font-bold px-3 py-0.5 rounded-full bg-emerald-50 text-moi-primary border border-emerald-200';
-          } else {
-            masterStatus.textContent = 'البيانات كبيرة جداً لرمز واحد';
-            masterStatus.className = 'mt-2.5 text-[11px] font-bold px-3 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-300';
-          }
+          const badge = getQrReadabilityBadge(masterRes, targetPts.length);
+          masterStatus.textContent = badge.text;
+          masterStatus.className = `mt-2.5 text-[11px] font-bold px-3 py-0.5 rounded-full border ${badge.cls}`;
         }
       });
     }
@@ -5207,6 +5405,61 @@
       updateUI();
     }
 
+    function getMasterActiveChunk(groupKey, allPts, mode = 'viewer') {
+      const total = allPts ? allPts.length : 0;
+      const shouldSplit = mode === 'viewer' && !!groupMasterSplitMode[groupKey] && total > MASTER_SPLIT_CHUNK_SIZE;
+      if (!shouldSplit) {
+        return { chunkPts: allPts || [], isSplit: false, partIdx: 0, totalParts: 1, rangeLabel: `1–${total}` };
+      }
+      const totalParts = Math.ceil(total / MASTER_SPLIT_CHUNK_SIZE);
+      let partIdx = Number(groupMasterPartIndex[groupKey] || 0);
+      if (partIdx < 0) partIdx = 0;
+      if (partIdx >= totalParts) partIdx = totalParts - 1;
+      groupMasterPartIndex[groupKey] = partIdx;
+      const start = partIdx * MASTER_SPLIT_CHUNK_SIZE;
+      const end = Math.min(total, start + MASTER_SPLIT_CHUNK_SIZE);
+      return {
+        chunkPts: allPts.slice(start, end),
+        isSplit: true,
+        partIdx,
+        totalParts,
+        rangeLabel: `النقاط ${start + 1}–${end}`
+      };
+    }
+
+    function toggleGroupMasterSplit(groupKey, enable, reopenPreview = false) {
+      groupMasterSplitMode[groupKey] = !!enable;
+      groupMasterPartIndex[groupKey] = 0;
+      updateUI();
+      if (reopenPreview) openMasterPreviewModal(groupKey);
+    }
+
+    function stepGroupMasterPart(groupKey, delta, reopenPreview = false) {
+      const pts = getGroupTargetPoints(groupKey);
+      const totalParts = Math.max(1, Math.ceil(pts.length / MASTER_SPLIT_CHUNK_SIZE));
+      const cur = Number(groupMasterPartIndex[groupKey] || 0);
+      groupMasterPartIndex[groupKey] = (cur + delta + totalParts) % totalParts;
+      updateUI();
+      if (reopenPreview) openMasterPreviewModal(groupKey);
+    }
+
+    function getQrReadabilityBadge(qrRes, pointCount) {
+      if (!qrRes || !qrRes.ok) {
+        return { text: 'البيانات كبيرة جداً — استخدم التقسيم', cls: 'bg-red-50 text-red-800 border-red-300' };
+      }
+      const c = qrRes.count || 0;
+      if (c <= 57) {
+        return { text: `وضوح فائق للمسح السريع (${pointCount} نقطة)`, cls: 'bg-emerald-50 text-moi-primary border-emerald-300' };
+      }
+      if (c <= 77) {
+        return { text: `وضوح ممتاز للمسح (${pointCount} نقطة)`, cls: 'bg-emerald-50 text-moi-primary border-emerald-200' };
+      }
+      if (c <= 93) {
+        return { text: `كثافة متوسطة (${pointCount} نقطة) — كبّر أو قسّم للمسح الأسرع`, cls: 'bg-amber-50 text-amber-900 border-amber-300' };
+      }
+      return { text: `تفاصيل دقيقة (${pointCount} نقطة) — يُنصح بتفعيل التقسيم`, cls: 'bg-amber-100 text-amber-950 border-amber-400' };
+    }
+
     function getMasterEntryMeta(keyOrName) {
       if (masterGroupsRegistry[keyOrName]) return masterGroupsRegistry[keyOrName];
       const filtered = getFilteredPoints().filter(p => (p.sourceFile || appState.fileName || 'ملف الإحداثيات') === keyOrName);
@@ -5312,21 +5565,13 @@
           return `https://geo.ldks.net/${avgLat.toFixed(6)},${avgLng.toFixed(6)};z=14`;
         }
 
-        // ضغط ذكي يتناسب مع سعة رمز QR
+        // استخدام الضغط الثنائي الفائق #V3= مع Base32 Alphanumeric لتقليل كثافة المربعات 3 أضعاف
         let sliceLen = pts.length;
         while (sliceLen > 0) {
-          const compact = {
-            f: String(groupName || 'عمليات').slice(0, 36),
-            p: pts.slice(0, sliceLen).map(pt => [
-              String(pt.name || '').slice(0, 28),
-              Number(pt.lat.toFixed(6)),
-              Number(pt.lng.toFixed(6))
-            ])
-          };
-          const b64 = bytesToBase64Url(new TextEncoder().encode(JSON.stringify(compact)));
-          const url = `${base}#v2=${b64}`;
-          if (url.length <= 2300 || sliceLen === 1) return url;
-          sliceLen = Math.max(1, Math.floor(sliceLen * 0.8));
+          const b32 = encodeV3Payload(groupName, pts.slice(0, sliceLen));
+          const url = `${base}#V3=${b32}`;
+          if (url.length <= 2600 || sliceLen === 1) return url;
+          sliceLen = Math.max(1, Math.floor(sliceLen * 0.85));
         }
       }
 
@@ -5367,22 +5612,34 @@
       ctx.fillStyle = '#FFFFFF';
       ctx.fillRect(0, 0, size, size);
 
-      const levels = ['M', 'L'];
+      // استخدام مستوى تصحيح L تلقائياً للبيانات الطويلة لتكبير حجم المربعات وسهولة المسح
+      const levels = text.length > 120 ? ['L'] : ['M', 'L'];
+      const v3Idx = text.indexOf('#V3=');
+      const canUseAlphaSegment = v3Idx !== -1 && /^[0-9A-V]+$/.test(text.slice(v3Idx + 4));
+
       for (const ec of levels) {
         try {
           const qr = qrcode(0, ec);
-          qr.addData(text);
+          if (canUseAlphaSegment) {
+            // تجزئة ذكية: الرابط كـ Byte والبيانات المضغوطة كـ Alphanumeric (5.5 بت بدل 8 بت)
+            qr.addData(text.slice(0, v3Idx + 4), 'Byte');
+            qr.addData(text.slice(v3Idx + 4), 'Alphanumeric');
+          } else {
+            qr.addData(text);
+          }
           qr.make();
+
           const count = qr.getModuleCount();
-          const quiet = 3;
+          const quiet = 4; // الهامش الأبيض القياسي ISO لتسهيل التقاط الكاميرا فوراً
           const totalModules = count + quiet * 2;
-          const cell = Math.floor(size / totalModules);
+          const cell = Math.max(1, Math.floor(size / totalModules));
           const actualSize = cell * totalModules;
           const offset = Math.floor((size - actualSize) / 2);
 
           ctx.fillStyle = '#FFFFFF';
           ctx.fillRect(0, 0, size, size);
-          ctx.fillStyle = '#06281E';
+          // الأسود النقي #000000 يعطي أعلى تباين ممكن لكاميرات الجوال
+          ctx.fillStyle = '#000000';
 
           for (let r = 0; r < count; r++) {
             for (let c = 0; c < count; c++) {
@@ -5391,9 +5648,9 @@
               }
             }
           }
-          return { ok: true, count };
+          return { ok: true, count, ec };
         } catch (err) {
-          // محاولة مستوى تصحيح أقل إذا كانت البيانات كبيرة
+          // محاولة مستوى تصحيح أقل أو وضع عادي إذا لزم الأمر
         }
       }
 
@@ -5419,15 +5676,15 @@
       const isOfficial = document.getElementById('officialCardToggle')?.checked !== false;
       if (!isOfficial) {
         const simpleCanvas = document.createElement('canvas');
-        simpleCanvas.width = 640;
-        simpleCanvas.height = 640;
+        simpleCanvas.width = 760;
+        simpleCanvas.height = 760;
         drawQrOnCanvas(simpleCanvas, qrText);
         return simpleCanvas;
       }
 
-      const w = 720;
+      const w = 780;
       const extraLinesH = coordLines.length * 28;
-      const h = 840 + extraLinesH;
+      const h = 920 + extraLinesH;
       const canvas = document.createElement('canvas');
       canvas.width = w;
       canvas.height = h;
@@ -5476,8 +5733,8 @@
       const safeTitle = String(title || '').slice(0, 38);
       ctx.fillText(safeTitle, w / 2, 206);
 
-      // رسم رمز QR في المنتصف
-      const qrSize = 480;
+      // رسم رمز QR بحجم كبير وواضح جداً في المنتصف
+      const qrSize = 560;
       const qrCanvas = document.createElement('canvas');
       qrCanvas.width = qrSize;
       qrCanvas.height = qrSize;
@@ -5485,11 +5742,11 @@
 
       ctx.strokeStyle = '#E2E8F0';
       ctx.lineWidth = 3;
-      ctx.strokeRect((w - qrSize) / 2 - 12, 226, qrSize + 24, qrSize + 24);
-      ctx.drawImage(qrCanvas, (w - qrSize) / 2, 238);
+      ctx.strokeRect((w - qrSize) / 2 - 12, 224, qrSize + 24, qrSize + 24);
+      ctx.drawImage(qrCanvas, (w - qrSize) / 2, 236);
 
       // الإحداثيات أسفل الرمز
-      let y = 762;
+      let y = 842;
       ctx.font = 'bold 20px monospace';
       ctx.fillStyle = '#1E293B';
       coordLines.forEach((line, i) => {
@@ -5568,31 +5825,37 @@
 
     async function exportGroupMasterQR(groupKey) {
       const entry = getMasterEntryMeta(groupKey);
-      const pts = getGroupTargetPoints(groupKey);
-      if (pts.length === 0) return;
+      const allPts = getGroupTargetPoints(groupKey);
+      if (allPts.length === 0) return;
       const mode = groupMasterModes[groupKey] || 'viewer';
-      const payload = buildMasterQrPayloadForGroup(entry.title, pts, mode);
-      const canvas = await renderOfficialExportCanvas(entry.title, `رمز QR شامل (${pts.length} نقطة)`, payload, [`عدد النقاط المضمنة: ${pts.length}`]);
+      const chunk = getMasterActiveChunk(groupKey, allPts, mode);
+      const pts = chunk.chunkPts;
+      const exportTitle = chunk.isSplit ? `${entry.title} — جزء ${chunk.partIdx + 1} من ${chunk.totalParts}` : entry.title;
+      const payload = buildMasterQrPayloadForGroup(exportTitle, pts, mode);
+      const canvas = await renderOfficialExportCanvas(exportTitle, `رمز QR شامل (${pts.length} نقطة)`, payload, [`عدد النقاط المضمنة: ${pts.length}`]);
       const blob = await canvasToBlob(canvas);
-      triggerDownloadBlob(blob, `${sanitizeFileName(entry.title)}_Master_QR.png`);
-      showToast(`تم تصدير رمز QR الشامل لـ "${entry.title}".`, 'success');
+      triggerDownloadBlob(blob, `${sanitizeFileName(exportTitle)}_Master_QR.png`);
+      showToast(`تم تصدير رمز QR الشامل لـ "${exportTitle}".`, 'success');
     }
 
     async function shareGroupMasterQR(groupKey) {
       const entry = getMasterEntryMeta(groupKey);
-      const pts = getGroupTargetPoints(groupKey);
-      if (pts.length === 0) return;
+      const allPts = getGroupTargetPoints(groupKey);
+      if (allPts.length === 0) return;
       const mode = groupMasterModes[groupKey] || 'viewer';
-      const payload = buildMasterQrPayloadForGroup(entry.title, pts, mode);
-      const canvas = await renderOfficialExportCanvas(entry.title, `رمز QR شامل (${pts.length} نقطة)`, payload, [`عدد النقاط المضمنة: ${pts.length}`]);
+      const chunk = getMasterActiveChunk(groupKey, allPts, mode);
+      const pts = chunk.chunkPts;
+      const exportTitle = chunk.isSplit ? `${entry.title} — جزء ${chunk.partIdx + 1} من ${chunk.totalParts}` : entry.title;
+      const payload = buildMasterQrPayloadForGroup(exportTitle, pts, mode);
+      const canvas = await renderOfficialExportCanvas(exportTitle, `رمز QR شامل (${pts.length} نقطة)`, payload, [`عدد النقاط المضمنة: ${pts.length}`]);
       const blob = await canvasToBlob(canvas);
-      const fileName = `${sanitizeFileName(entry.title)}_Master_QR.png`;
+      const fileName = `${sanitizeFileName(exportTitle)}_Master_QR.png`;
 
       if (navigator.canShare && navigator.share) {
         try {
           const file = new File([blob], fileName, { type: 'image/png' });
           if (navigator.canShare({ files: [file] })) {
-            await navigator.share({ title: entry.title, text: `رمز QR شامل لـ ${entry.title} (${pts.length} نقطة)`, files: [file] });
+            await navigator.share({ title: exportTitle, text: `رمز QR شامل لـ ${exportTitle} (${pts.length} نقطة)`, files: [file] });
             return;
           }
         } catch (err) {
@@ -5701,13 +5964,28 @@
       const p = appState.points.find(pt => pt.id === pointId);
       if (!p) return;
       const qrCanvas = document.createElement('canvas');
-      qrCanvas.width = 560;
-      qrCanvas.height = 560;
-      drawQrOnCanvas(qrCanvas, buildSingleQrPayload(p));
+      qrCanvas.width = 800;
+      qrCanvas.height = 800;
+      const res = drawQrOnCanvas(qrCanvas, buildSingleQrPayload(p));
 
       document.getElementById('previewPointName').textContent = p.name;
       document.getElementById('previewQrImage').src = qrCanvas.toDataURL('image/png');
       document.getElementById('previewPointCoords').textContent = `${p.lat.toFixed(6)}, ${p.lng.toFixed(6)}`;
+
+      const badgeEl = document.getElementById('previewReadabilityBadge');
+      if (badgeEl) {
+        const badge = getQrReadabilityBadge(res, 1);
+        badgeEl.textContent = badge.text;
+        badgeEl.className = `text-[11px] font-bold px-3 py-1 rounded-full border ${badge.cls}`;
+        badgeEl.classList.remove('hidden');
+      }
+
+      const splitBox = document.getElementById('previewSplitControls');
+      if (splitBox) {
+        splitBox.classList.add('hidden');
+        splitBox.innerHTML = '';
+      }
+
       document.getElementById('previewDownloadBtn').onclick = () => exportSingleQR(pointId);
       document.getElementById('previewShareBtn').onclick = () => shareSingleQR(pointId);
       document.getElementById('previewModal').classList.remove('hidden');
@@ -5715,18 +5993,61 @@
 
     async function openMasterPreviewModal(groupKey) {
       const entry = getMasterEntryMeta(groupKey);
-      const pts = getGroupTargetPoints(groupKey);
-      if (pts.length === 0) return;
+      const allPts = getGroupTargetPoints(groupKey);
+      if (allPts.length === 0) return;
       const mode = groupMasterModes[groupKey] || 'viewer';
-      const payload = buildMasterQrPayloadForGroup(entry.title, pts, mode);
-      const qrCanvas = document.createElement('canvas');
-      qrCanvas.width = 560;
-      qrCanvas.height = 560;
-      drawQrOnCanvas(qrCanvas, payload);
+      const chunk = getMasterActiveChunk(groupKey, allPts, mode);
+      const pts = chunk.chunkPts;
+      const displayTitle = chunk.isSplit ? `${entry.title} (الجزء ${chunk.partIdx + 1}/${chunk.totalParts})` : entry.title;
+      const payload = buildMasterQrPayloadForGroup(displayTitle, pts, mode);
 
-      document.getElementById('previewPointName').textContent = `QR شامل — ${entry.title}`;
+      const qrCanvas = document.createElement('canvas');
+      qrCanvas.width = 800;
+      qrCanvas.height = 800;
+      const res = drawQrOnCanvas(qrCanvas, payload);
+
+      document.getElementById('previewPointName').textContent = `QR شامل — ${displayTitle}`;
       document.getElementById('previewQrImage').src = qrCanvas.toDataURL('image/png');
-      document.getElementById('previewPointCoords').textContent = `${pts.length} نقطة مضمّنة — امسح الرمز مباشرة`;
+      document.getElementById('previewPointCoords').textContent = chunk.isSplit
+        ? `${chunk.rangeLabel} من أصل ${allPts.length} نقطة`
+        : `${pts.length} نقطة مضمّنة — امسح الرمز مباشرة`;
+
+      const badgeEl = document.getElementById('previewReadabilityBadge');
+      if (badgeEl) {
+        const badge = getQrReadabilityBadge(res, pts.length);
+        badgeEl.textContent = badge.text;
+        badgeEl.className = `text-[11px] font-bold px-3 py-1 rounded-full border ${badge.cls}`;
+        badgeEl.classList.remove('hidden');
+      }
+
+      const splitBox = document.getElementById('previewSplitControls');
+      if (splitBox) {
+        if (mode === 'viewer' && allPts.length > MASTER_SPLIT_CHUNK_SIZE) {
+          const safeKeyJs = escapeAttrJs(groupKey);
+          splitBox.innerHTML = `
+            <div class="grid grid-cols-2 gap-1.5">
+              <button type="button" onclick="toggleGroupMasterSplit('${safeKeyJs}', false, true)" class="py-1.5 px-2 rounded-lg text-xs font-bold cursor-pointer transition ${!chunk.isSplit ? 'bg-moi-primary text-white shadow-sm' : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50'}">
+                رمز واحد (${allPts.length} نقطة)
+              </button>
+              <button type="button" onclick="toggleGroupMasterSplit('${safeKeyJs}', true, true)" class="py-1.5 px-2 rounded-lg text-xs font-bold cursor-pointer transition ${chunk.isSplit ? 'bg-moi-primary text-white shadow-sm' : 'bg-white text-moi-primary border border-moi-gold/60 hover:bg-moi-goldSoft'}">
+                تقسيم لرموز كبيرة جداً (${MASTER_SPLIT_CHUNK_SIZE} نقاط)
+              </button>
+            </div>
+            ${chunk.isSplit ? `
+              <div class="flex items-center justify-between gap-2 bg-white rounded-lg p-1.5 border border-moi-gold/40">
+                <button type="button" onclick="stepGroupMasterPart('${safeKeyJs}', -1, true)" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-moi-primary text-xs font-extrabold cursor-pointer">الجزء السابق</button>
+                <span class="text-xs font-extrabold text-moi-primary">الجزء ${chunk.partIdx + 1} من ${chunk.totalParts}</span>
+                <button type="button" onclick="stepGroupMasterPart('${safeKeyJs}', 1, true)" class="px-3 py-1.5 rounded-lg bg-moi-primary hover:bg-moi-emerald text-white text-xs font-extrabold cursor-pointer">الجزء التالي</button>
+              </div>
+            ` : ''}
+          `;
+          splitBox.classList.remove('hidden');
+        } else {
+          splitBox.classList.add('hidden');
+          splitBox.innerHTML = '';
+        }
+      }
+
       document.getElementById('previewDownloadBtn').onclick = () => exportGroupMasterQR(groupKey);
       document.getElementById('previewShareBtn').onclick = () => shareGroupMasterQR(groupKey);
       document.getElementById('previewModal').classList.remove('hidden');
@@ -5900,14 +6221,16 @@
 
     function copyGroupMasterLink(groupKey) {
       const entry = getMasterEntryMeta(groupKey);
-      const pts = getGroupTargetPoints(groupKey);
-      if (!pts || pts.length === 0) {
+      const allPts = getGroupTargetPoints(groupKey);
+      if (!allPts || allPts.length === 0) {
         showToast('لا توجد نقاط لنسخ محتواها.', 'warning');
         return;
       }
       const mode = groupMasterModes[groupKey] || 'viewer';
-      const payload = buildMasterQrPayloadForGroup(entry.title, pts, mode);
-      copyText(payload, `تم نسخ محتوى QR الشامل لـ "${entry.title}".`);
+      const chunk = getMasterActiveChunk(groupKey, allPts, mode);
+      const title = chunk.isSplit ? `${entry.title} (${chunk.partIdx + 1}/${chunk.totalParts})` : entry.title;
+      const payload = buildMasterQrPayloadForGroup(title, chunk.chunkPts, mode);
+      copyText(payload, `تم نسخ محتوى QR الشامل لـ "${title}".`);
     }
 
     // ==================== ماسح QR ====================
@@ -6123,7 +6446,12 @@
       const txt = String(rawText || '').trim();
       if (!txt) return null;
 
-      // 1) رابط عارض شامل #v2= أو #v=
+      // 1) رابط عارض شامل #V3= المضغوط أو #v2= أو #v=
+      const v3Match = txt.match(/#V3=([A-Za-z0-9]+)/i);
+      if (v3Match) {
+        const res = decodeV3Payload(v3Match[1]);
+        if (res && res.points.length > 0) return { title: res.fileName, points: res.points };
+      }
       const v2Match = txt.match(/#v2=([A-Za-z0-9\-_+=]+)/);
       if (v2Match) {
         const res = decodeV2Payload(v2Match[1]);
@@ -6284,7 +6612,15 @@
           try { name = decodeURIComponent(parts.slice(2).join(',')); } catch { name = parts.slice(2).join(','); }
         }
         if (isValidLatLng(lat, lng)) {
-          openAqBridgeModal({ id: makeId('bridge'), name, lat, lng, desc: '', sector: 'رابط QR' }, fallbackPkg);
+          openAqBridgeModal({ id: makeId('aq'), name, lat, lng, desc: '', sector: 'رابط QR' }, fallbackPkg);
+        }
+        return;
+      }
+
+      if (hash.startsWith('#V3=') || hash.startsWith('#v3=')) {
+        const data = decodeV3Payload(hash.slice(4));
+        if (data && data.points.length > 0) {
+          openViewerModal(data);
         }
         return;
       }
@@ -6453,7 +6789,7 @@
 
     function closeViewerModal() {
       document.getElementById('viewerModal').classList.add('hidden');
-      if (window.location.hash.startsWith('#v2=') || window.location.hash.startsWith('#v=')) {
+      if (window.location.hash.startsWith('#V3=') || window.location.hash.startsWith('#v3=') || window.location.hash.startsWith('#v2=') || window.location.hash.startsWith('#v=')) {
         try { history.replaceState(null, '', window.location.pathname + window.location.search); } catch {}
       }
     }
